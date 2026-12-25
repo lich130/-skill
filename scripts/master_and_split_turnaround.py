@@ -6,6 +6,7 @@ Pixel-Registered Single-Angle Orthographic PNGs, and Clean C: Temp Images.
 """
 
 import argparse
+from collections import deque
 import glob
 import os
 import shutil
@@ -235,8 +236,96 @@ def split_sheets_into_5_views(sheet_paths, output_dir, prefix):
     os.makedirs(split_root, exist_ok=True)
     print(f"Splitting {len(sheet_paths)} sheets -> 5 single views each of uniform size {(W_view, H_view)}")
 
-    for sp in sheet_paths:
-        im = Image.open(sp).convert("RGB")
+    # Build union 1/8-scale foreground grid per angle across ALL sheets (so bright Gray Clay protects jet-black hair!)
+    mw = max(64, W_view // 8)
+    mh = max(64, H_view // 8)
+    loaded_sheets = [Image.open(sp).convert("RGB") for sp in sheet_paths]
+    intruder_masks = []
+    for idx, (hx0, hx1, vx0, vx1) in enumerate(head_spans):
+        cx_head = (hx0 + hx1) // 2
+        dst_cx = W_view // 2
+        src_x0 = max(0, cx_head - dst_cx)
+        src_x1 = min(W, cx_head + (W_view - dst_cx))
+        src_y0 = Y0
+        src_y1 = min(H, Y0 + H_view)
+        paste_x = dst_cx - (cx_head - src_x0)
+
+        fg_grid = bytearray(mw * mh)
+        for im_s in loaded_sheets:
+            bg_s = im_s.getpixel((8, 8))
+            vc = Image.new("RGB", (W_view, H_view), bg_s)
+            if src_x1 > src_x0 and src_y1 > src_y0:
+                vc.paste(im_s.crop((src_x0, src_y0, src_x1, src_y1)), (paste_x, 0))
+            sm_v = vc.resize((mw, mh), Image.Resampling.BILINEAR)
+            sv_px = sm_v.load()
+            for yy in range(mh):
+                for xx in range(mw):
+                    r, g, b = sv_px[xx, yy]
+                    if abs(r - bg_s[0]) + abs(g - bg_s[1]) + abs(b - bg_s[2]) > 20:
+                        fg_grid[yy * mw + xx] = 1
+
+        # Seed flood-fill from central head patch
+        keep_grid = bytearray(mw * mh)
+        stack = []
+        for sy in range(int(mh * 0.22), int(mh * 0.68)):
+            for sx in range(int(mw * 0.32), int(mw * 0.68)):
+                if fg_grid[sy * mw + sx]:
+                    keep_grid[sy * mw + sx] = 1
+                    stack.append((sx, sy))
+        while stack:
+            cx_s, cy_s = stack.pop()
+            for nx_s, ny_s in (
+                (cx_s - 1, cy_s), (cx_s + 1, cy_s), (cx_s, cy_s - 1), (cx_s, cy_s + 1),
+                (cx_s - 1, cy_s - 1), (cx_s + 1, cy_s - 1), (cx_s - 1, cy_s + 1), (cx_s + 1, cy_s + 1),
+            ):
+                if 0 <= nx_s < mw and 0 <= ny_s < mh:
+                    n_i = ny_s * mw + nx_s
+                    if fg_grid[n_i] and not keep_grid[n_i]:
+                        keep_grid[n_i] = 1
+                        stack.append((nx_s, ny_s))
+
+        # Only treat disconnected islands that enter from left/right outer boundary (xx <= 4 or xx >= mw - 5) as neighbor intruders!
+        visited_rem = bytearray(mw * mh)
+        intruder = Image.new("L", (mw, mh), 0)
+        ipx = intruder.load()
+        has_intruder = False
+        for yy in range(mh):
+            for xx in range(mw):
+                ii = yy * mw + xx
+                if fg_grid[ii] and not keep_grid[ii] and not visited_rem[ii]:
+                    comp = []
+                    touches_side = False
+                    q_c = [(xx, yy)]
+                    visited_rem[ii] = 1
+                    while q_c:
+                        qx, qy = q_c.pop()
+                        comp.append((qx, qy))
+                        if qx <= 4 or qx >= mw - 5:
+                            touches_side = True
+                        for nqx, nqy in (
+                            (qx - 1, qy), (qx + 1, qy), (qx, qy - 1), (qx, qy + 1),
+                            (qx - 1, qy - 1), (qx + 1, qy - 1), (qx - 1, qy + 1), (qx + 1, qy + 1),
+                        ):
+                            if 0 <= nqx < mw and 0 <= nqy < mh:
+                                nii = nqy * mw + nqx
+                                if fg_grid[nii] and not keep_grid[nii] and not visited_rem[nii]:
+                                    visited_rem[nii] = 1
+                                    q_c.append((nqx, nqy))
+                    if touches_side:
+                        has_intruder = True
+                        for cx_i, cy_i in comp:
+                            ipx[cx_i, cy_i] = 255
+        if has_intruder:
+            intruder_hi = (
+                intruder.filter(ImageFilter.MaxFilter(5))
+                .filter(ImageFilter.GaussianBlur(radius=1.5))
+                .resize((W_view, H_view), Image.Resampling.BILINEAR)
+            )
+            intruder_masks.append(intruder_hi)
+        else:
+            intruder_masks.append(None)
+
+    for sp, im in zip(sheet_paths, loaded_sheets):
         bg_col = im.getpixel((8, 8))
         sheet_stem = os.path.splitext(os.path.basename(sp))[0]
         sub_dir = os.path.join(split_root, sheet_stem)
@@ -247,7 +336,6 @@ def split_sheets_into_5_views(sheet_paths, output_dir, prefix):
             view_canv = Image.new("RGB", (W_view, H_view), bg_col)
             cx_head = (hx0 + hx1) // 2
             dst_cx = W_view // 2
-            # Crop full W_view window centered on cx_head, then isolate ONLY the primary 2D connected head component!
             src_x0 = max(0, cx_head - dst_cx)
             src_x1 = min(W, cx_head + (W_view - dst_cx))
             src_y0 = Y0
@@ -257,50 +345,9 @@ def split_sheets_into_5_views(sheet_paths, output_dir, prefix):
                 paste_x = dst_cx - (cx_head - src_x0)
                 view_canv.paste(piece, (paste_x, 0))
 
-            # 2D Connected-Component Isolation at 1/8 scale: erase any disconnected neighbor head/neck island!
-            mw = max(64, W_view // 8)
-            mh = max(64, H_view // 8)
-            sm_v = view_canv.resize((mw, mh), Image.Resampling.BILINEAR)
-            sv_px = sm_v.load()
-            fg_grid = bytearray(mw * mh)
-            for yy in range(mh):
-                for xx in range(mw):
-                    r, g, b = sv_px[xx, yy]
-                    if abs(r - bg_col[0]) + abs(g - bg_col[1]) + abs(b - bg_col[2]) > 22:
-                        fg_grid[yy * mw + xx] = 1
-
-            # Seed flood-fill from center patch around (mw//2, mh*0.42)
-            keep_grid = bytearray(mw * mh)
-            stack = []
-            for sy in range(int(mh * 0.25), int(mh * 0.65)):
-                for sx in range(int(mw * 0.35), int(mw * 0.65)):
-                    if fg_grid[sy * mw + sx]:
-                        keep_grid[sy * mw + sx] = 1
-                        stack.append((sx, sy))
-            while stack:
-                cx_s, cy_s = stack.pop()
-                for nx_s, ny_s in ((cx_s - 1, cy_s), (cx_s + 1, cy_s), (cx_s, cy_s - 1), (cx_s, cy_s + 1),
-                                   (cx_s - 1, cy_s - 1), (cx_s + 1, cy_s - 1), (cx_s - 1, cy_s + 1), (cx_s + 1, cy_s + 1)):
-                    if 0 <= nx_s < mw and 0 <= ny_s < mh:
-                        n_i = ny_s * mw + nx_s
-                        if fg_grid[n_i] and not keep_grid[n_i]:
-                            keep_grid[n_i] = 1
-                            stack.append((nx_s, ny_s))
-
-            # Build mask of disconnected intruder islands (fg == 1 and keep == 0), dilate slightly, and replace with bg_col
-            intruder = Image.new("L", (mw, mh), 0)
-            ipx = intruder.load()
-            has_intruder = False
-            for yy in range(mh):
-                for xx in range(mw):
-                    ii = yy * mw + xx
-                    if fg_grid[ii] and not keep_grid[ii]:
-                        ipx[xx, yy] = 255
-                        has_intruder = True
-            if has_intruder:
-                intruder = intruder.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(radius=1.5))
+            if intruder_masks[idx] is not None:
                 bg_layer = Image.new("RGB", (W_view, H_view), bg_col)
-                view_canv = Image.composite(bg_layer, view_canv, intruder.resize((W_view, H_view), Image.Resampling.BILINEAR))
+                view_canv = Image.composite(bg_layer, view_canv, intruder_masks[idx])
 
             out_fn = f"{ang_idx}_{sheet_stem}_{ang_tag}.png"
             out_p = os.path.join(sub_dir, out_fn)
