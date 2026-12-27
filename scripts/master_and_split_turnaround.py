@@ -385,25 +385,135 @@ def clean_c_brain_temp(brain_root: str):
     print(f"Cleaned {removed} temporary image files from C: brain directory.")
 
 
+def crop_or_pad_isotropic(im: Image.Image, cx: float, cy: float, box_w: int, box_h: int) -> Image.Image:
+    """Extract an exact (box_w, box_h) window centered at (cx, cy), padding out-of-bounds margins with uniform bg color."""
+    rw, rh = im.size
+    bg_col = im.getpixel((min(4, rw - 1), min(4, rh - 1)))
+    canvas = Image.new("RGB", (box_w, box_h), bg_col)
+    x0 = int(round(cx - box_w / 2.0))
+    y0 = int(round(cy - box_h / 2.0))
+    x1 = x0 + box_w
+    y1 = y0 + box_h
+
+    sx0 = max(0, x0)
+    sy0 = max(0, y0)
+    sx1 = min(rw, x1)
+    sy1 = min(rh, y1)
+    if sx1 > sx0 and sy1 > sy0:
+        piece = im.crop((sx0, sy0, sx1, sy1))
+        canvas.paste(piece, (sx0 - x0, sy0 - y0))
+    return canvas
+
+
+def reframe_existing_dir(target_dir: str, target_w: int, target_h: int):
+    """Losslessly trim/reframe existing combined sheets (e.g. 8192x4096 -> 8192x2560) with zero hair/neck clipping."""
+    pngs = sorted(
+        [
+            os.path.join(target_dir, f)
+            for f in os.listdir(target_dir)
+            if f.lower().endswith(".png") and os.path.isfile(os.path.join(target_dir, f))
+        ]
+    )
+    if not pngs:
+        print("No combined PNG sheets found in:", target_dir)
+        return
+
+    first_im = Image.open(pngs[0]).convert("RGB")
+    W0, H0 = first_im.size
+    # Measure union foreground at 1/8 scale across all sheets (including bright Gray Clay so dark hair is 100% included)
+    sw, sh = max(256, W0 // 8), max(128, H0 // 8)
+    sx_k, sy_k = W0 / float(sw), H0 / float(sh)
+    gx0, gy0, gx1, gy1 = sw, sh, 0, 0
+    for p in pngs:
+        sm = Image.open(p).convert("RGB").resize((sw, sh), Image.Resampling.BILINEAR)
+        px = sm.load()
+        bg = px[2, 2]
+        for yy in range(sh):
+            for xx in range(sw):
+                r, g, b = px[xx, yy]
+                if abs(r - bg[0]) + abs(g - bg[1]) + abs(b - bg[2]) > 22:
+                    if xx < gx0:
+                        gx0 = xx
+                    if xx > gx1:
+                        gx1 = xx
+                    if yy < gy0:
+                        gy0 = yy
+                    if yy > gy1:
+                        gy1 = yy
+
+    fg_w = (gx1 - gx0) * sx_k
+    fg_h = (gy1 - gy0) * sy_k
+    cx = 0.5 * (gx0 + gx1) * sx_k
+    cy = 0.5 * (gy0 + gy1) * sy_k
+    target_ratio = target_w / float(target_h)
+
+    # Pure 1:1 pixel-lossless crop when foreground already fits inside (target_w, target_h) with >= 3.2% margin!
+    pure_crop = (W0 == target_w) and (fg_h <= target_h * 0.936)
+    if pure_crop:
+        box_w, box_h = target_w, target_h
+    else:
+        box_w = max(int(round(fg_w / 0.972)), int(round((fg_h / 0.930) * target_ratio)))
+        if box_w % 2 != 0:
+            box_w += 1
+        box_h = int(round(box_w / target_ratio))
+        if box_h % 2 != 0:
+            box_h += 1
+
+    old_tag = f"{W0}x{H0}"
+    new_tag = f"{target_w}x{target_h}"
+    for p in pngs:
+        im = Image.open(p).convert("RGB")
+        framed = crop_or_pad_isotropic(im, cx, cy, box_w, box_h)
+        if framed.size != (target_w, target_h):
+            framed = framed.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            framed = framed.filter(ImageFilter.UnsharpMask(radius=0.7, percent=18, threshold=1))
+        bn = os.path.basename(p)
+        new_bn = bn.replace(old_tag, new_tag) if old_tag in bn else bn
+        new_p = os.path.join(target_dir, new_bn)
+        framed.save(new_p, format="PNG", compress_level=2)
+        if os.path.abspath(new_p) != os.path.abspath(p):
+            os.remove(p)
+        mode_str = "lossless-crop" if pure_crop else "isotropic-reframe"
+        print(f"Reframed ({mode_str}): {new_bn} -> {framed.size}")
+
+    # Also rename old_tag -> new_tag inside single-view split folder filenames so naming stays 100% consistent
+    split_root = os.path.join(target_dir, "单视角裁切_每张5视角")
+    if os.path.isdir(split_root) and old_tag != new_tag:
+        for sub in list(os.listdir(split_root)):
+            sub_p = os.path.join(split_root, sub)
+            if os.path.isdir(sub_p):
+                for fn in list(os.listdir(sub_p)):
+                    if old_tag in fn:
+                        os.rename(os.path.join(sub_p, fn), os.path.join(sub_p, fn.replace(old_tag, new_tag)))
+                if old_tag in sub:
+                    os.rename(sub_p, os.path.join(split_root, sub.replace(old_tag, new_tag)))
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Master 5-angle ZBrush head sheets to 8K/4K, split EVERY sheet into 5 individual views, and clean C:."
+        description="Master 5-angle ZBrush head sheets to 8K/4K full-canvas (default 8192x2560, 16:5), split EVERY sheet into 5 views, and clean C:."
     )
     parser.add_argument("--output-dir", required=True, help="Target output folder on data drive (e.g. I:\\BALL\\...)")
     parser.add_argument("--prefix", default="角色", help="Character filename prefix")
     parser.add_argument("--width", type=int, default=8192, help="Target combined sheet width (default 8192)")
-    parser.add_argument("--height", type=int, default=4096, help="Target combined sheet height (default 4096)")
-    parser.add_argument("--s1", help="Raw 16:9 Sheet 1 (Colored + With Hair)")
-    parser.add_argument("--s2", help="Raw 16:9 Sheet 2 (Gray Clay + With Hair)")
-    parser.add_argument("--s3", help="Raw 16:9 Sheet 3 (Colored + Hairless/Eyebrowless)")
-    parser.add_argument("--s4", help="Raw 16:9 Sheet 4 (Gray Clay + Hairless/Eyebrowless)")
-    parser.add_argument("--s5", help="Raw 16:9 Sheet 5 (Unlit Pure Albedo); omit with --synthesize-albedo")
+    parser.add_argument("--height", type=int, default=2560, help="Target combined sheet height (default 2560, 16:5 = 3.2:1 full-canvas)")
+    parser.add_argument("--s1", help="Raw 21:9 or 16:9 Sheet 1 (Colored + With Hair)")
+    parser.add_argument("--s2", help="Raw 21:9 or 16:9 Sheet 2 (Gray Clay + With Hair)")
+    parser.add_argument("--s3", help="Raw 21:9 or 16:9 Sheet 3 (Colored + Hairless/Eyebrowless/Eyelashless)")
+    parser.add_argument("--s4", help="Raw 21:9 or 16:9 Sheet 4 (Gray Clay + Hairless/Eyebrowless/Eyelashless)")
+    parser.add_argument("--s5", help="Raw 21:9 or 16:9 Sheet 5 (Unlit Pure Albedo); omit with --synthesize-albedo")
     parser.add_argument("--synthesize-albedo", action="store_true", help="Synthesize Sheet 5 from Sheet 3 if --s5 is omitted")
     parser.add_argument("--split-only", action="store_true", help="Only split existing PNG sheets in --output-dir into 5 single views each")
+    parser.add_argument("--reframe-existing", action="store_true", help="Trim/reframe existing combined PNGs in --output-dir to (--width, --height)")
     parser.add_argument("--clean-brain-dir", default="", help="Optional Antigravity brain directory on C: to clean temp images")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
+
+    if args.reframe_existing:
+        reframe_existing_dir(args.output_dir, args.width, args.height)
+        clean_c_brain_temp(args.clean_brain_dir)
+        return
 
     if args.split_only:
         existing = sorted(
@@ -431,21 +541,24 @@ def main():
     raw_items = []
     gx0, gy0, gx1, gy1 = 99999, 99999, 0, 0
     s3_im_ref = None
+    RW, RH = None, None
 
     for src_p, out_fn, is_hl, is_alb in spec_list:
         if not src_p:
             continue
         im = Image.open(src_p).convert("RGB")
-        if im.size != (1344, 756):
-            im = im.resize((1344, 756), Image.Resampling.LANCZOS)
+        if RW is None:
+            RW, RH = im.size
+        elif im.size != (RW, RH):
+            im = im.resize((RW, RH), Image.Resampling.LANCZOS)
         if out_fn.startswith("03_"):
             s3_im_ref = im.copy()
         raw_items.append((im, os.path.join(args.output_dir, out_fn), is_hl, is_alb))
         px = im.load()
-        for y in range(756):
-            bgl, bgr = px[3, y], px[1340, y]
-            for x in range(1344):
-                t = x / 1343.0
+        for y in range(RH):
+            bgl, bgr = px[min(3, RW - 1), y], px[max(0, RW - 4), y]
+            for x in range(RW):
+                t = x / float(max(1, RW - 1))
                 br = int(bgl[0] * (1 - t) + bgr[0] * t)
                 bg_g = int(bgl[1] * (1 - t) + bgr[1] * t)
                 bb = int(bgl[2] * (1 - t) + bgr[2] * t)
@@ -455,8 +568,8 @@ def main():
                     gy0, gy1 = min(gy0, y), max(gy1, y)
 
     if not args.s5 and args.synthesize_albedo and s3_im_ref is not None:
-        alb_im = retinex_delight_albedo(s3_im_ref.resize((2688, 1512), Image.Resampling.LANCZOS)).resize(
-            (1344, 756), Image.Resampling.LANCZOS
+        alb_im = retinex_delight_albedo(s3_im_ref.resize((RW * 2, RH * 2), Image.Resampling.LANCZOS)).resize(
+            (RW, RH), Image.Resampling.LANCZOS
         )
         raw_items.append(
             (alb_im, os.path.join(args.output_dir, f"05_{args.prefix}_5角度_无阴影纯色Albedo_{size_tag}.png"), True, True)
@@ -465,15 +578,12 @@ def main():
     fg_w, fg_h = gx1 - gx0, gy1 - gy0
     cx, cy = 0.5 * (gx0 + gx1), 0.5 * (gy0 + gy1)
     target_ratio = W8 / float(H8)
-    box_w = max(int(round(fg_w / 0.975)), int(round((fg_h / 0.92) * target_ratio)))
+    box_w = max(int(round(fg_w / 0.972)), int(round((fg_h / 0.930) * target_ratio)))
     if box_w % 2 != 0:
         box_w += 1
-    box_w = min(1344, box_w)
     box_h = int(round(box_w / target_ratio))
-    x0 = max(0, min(1344 - box_w, int(round(cx - box_w / 2.0))))
-    x1 = x0 + box_w
-    y0 = max(0, min(756 - box_h, int(round(cy - box_h / 2.0))))
-    y1 = y0 + box_h
+    if box_h % 2 != 0:
+        box_h += 1
 
     lut_cell = [min(255, int(abs(i - 128) * 2.58)) for i in range(256)]
     c_fine = Image.effect_noise((W8, H8), 26.0).filter(ImageFilter.GaussianBlur(radius=0.86)).point(lut_cell)
@@ -495,7 +605,7 @@ def main():
 
     exported_paths = []
     for im_raw, dst_p, is_hl, is_alb in raw_items:
-        cropped = im_raw.crop((x0, y0, x1, y1))
+        cropped = crop_or_pad_isotropic(im_raw, cx, cy, box_w, box_h)
         cw, ch = cropped.size
         cpx = cropped.load()
         m_fg = Image.new("L", (cw, ch), 0)

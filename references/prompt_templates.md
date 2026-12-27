@@ -1,18 +1,18 @@
 # Nano Banana 3 Prompt Templates for 5-Angle ZBrush Head Turnarounds
 
-Use these battle-tested prompts with `image-generator` (`AspectRatio: "16:9"`, sequential 1-call-at-a-time execution, passing `<500 KB` `1344x756` inputs).
+Use these battle-tested prompts with `image-generator` (`AspectRatio: "21:9"` preferred ultra-wide native canvas for 5 side-by-side heads so minimal top/bottom empty background is generated—fall back to `"16:9"` only if `"21:9"` is unavailable; sequential 1-call-at-a-time execution, passing a single `<250 KB` JPEG reference board/input).
 
 ---
 
 ## 1. Master Anchor Sheet 1 (`01_有颜色_有毛发`)
 
-- **Inputs**: Up to 3 age-pure, text-free, watermark-free face references (`[front_0deg.png, three_quarter_45deg.png, master_6ref_collage.png]`).
+- **Inputs**: Single `<250 KB` age-pure, text-free, watermark-free 6-panel face reference board (`[master_6ref_collage.jpg]`).
 - **Prompt Structure**:
-  > Ultra-high-resolution 16:9 widescreen ZBrush / KeyShot / Marmoset Toolbag High-Poly 3D Character Head Sculpt HD Studio Render turnaround sheet showing **5 aligned orthographic turnaround angles** of **[CHARACTER NAME, EXACT AGE & ERA]**:
+  > Ultra-high-resolution 21:9 ultra-wide ZBrush / KeyShot / Marmoset Toolbag High-Poly 3D Character Head Sculpt HD Studio Render turnaround sheet showing **5 aligned orthographic turnaround angles** of **[CHARACTER NAME, EXACT AGE & ERA]**:
   > 1. **Exact Era Likeness & Anatomy**: Strictly match the [AGE]-year-old facial bone structure and soft tissue in the reference images ([describe brow ridge, eyelid fold/gaze, under-eye tightness, nasal bridge/tip/alae, cheekbone-to-jaw transition, chin shape, and closed neutral lip shape]). Neutral relaxed closed-mouth expression.
   > 2. **Hair, Eyebrows & Era-Accurate Facial Hair (`有毛发`)**: [Describe exact hairstyle leaving forehead/ears/jawline clean, natural continuous eyebrows without accidental shaved slits, and exact facial hair or 100% clean-shaven skin].
   > 3. **ZBrush High-Poly Bare-Neck Sculpt Style (Massive Head Occupancy)**: True 3D sculpted head + mid-neck mesh with realistic skin polypaint/subsurface shader, fine skin micro-pores, and crisp studio 3-point key/fill/rim lighting. **Slice cleanly at cylindrical mid-neck (narrower than ear-to-ear width—NO shoulders, NO chest pedestal, NO shirt/collar!)** on a solid uniform `#26282C` dark charcoal-gray ZBrush viewport background, zero text or grid lines.
-  > 4. **5-Angle Horizontal Orthographic Row**: From left to right in ONE tight horizontal row filling nearly the entire width of the frame (~8% top/bottom margin so zero hair or neck is clipped): **0° Direct Front | 45° Front Three-Quarter | 90° True Side Profile | 135° Rear Three-Quarter | 180° Direct Back**, with strict horizontal alignment of crown, brow, eye, ear, nose, chin, and neck-cut planes.
+  > 4. **5-Angle Horizontal Orthographic Row (Full-Canvas Tight Framing)**: From left to right in ONE tight horizontal row filling both the horizontal width and vertical height of the ultra-wide frame (~5% top/bottom margin so zero hair or neck is clipped and minimal top/bottom background is wasted): **0° Direct Front | 45° Front Three-Quarter | 90° True Side Profile | 135° Rear Three-Quarter | 180° Direct Back**, with strict horizontal alignment of crown, brow, eye, ear, nose, chin, and neck-cut planes.
 
 ---
 
