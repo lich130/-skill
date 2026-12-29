@@ -47,109 +47,120 @@ def shock_aa_step(img: Image.Image, size_f: int = 3, alpha: float = 0.50) -> Ima
     return Image.composite(target, img, edge_w)
 
 
-def retinex_delight_albedo(im_bare: Image.Image) -> Image.Image:
-    """C-infinity Normalized-Convolution Retinex Photogrammetry Delighter fallback for Sheet 5."""
-    work_w, work_h = im_bare.size
-    px = im_bare.load()
-    samples = []
-    m_fg = Image.new("L", (work_w, work_h), 0)
-    mpx = m_fg.load()
+def retinex_delight_albedo(im_bare, skin_mask=None, reference_mask=None):
+    """Approximate diffuse color from a single sRGB render. Never a calibrated scan.
 
-    for y in range(work_h):
-        bgl, bgr = px[3, y], px[work_w - 4, y]
-        for x in range(work_w):
-            t = x / float(max(1, work_w - 1))
-            br = int(bgl[0] * (1 - t) + bgr[0] * t)
-            bg_g = int(bgl[1] * (1 - t) + bgr[1] * t)
-            bb = int(bgl[2] * (1 - t) + bgr[2] * t)
-            r, g, b = px[x, y]
-            d = abs(r - br) + abs(g - bg_g) + abs(b - bb)
-            if d > 24:
-                mpx[x, y] = min(255, int((d - 24) * 10))
-                if (x + y) % 7 == 0 and 190 < (r + g + b) < 480 and r >= g >= b and (r - b) > 22:
-                    samples.append((r, g, b))
+    Masks are same-size grayscale images. Black edit pixels are bit-exact protected.
+    The smaller reference mask identifies matte skin, not the pixels to edit.
+    """
+    from math import sqrt
+    from statistics import median
 
-    samples.sort(key=lambda t: t[0] + t[1] + t[2])
-    mr0, mg0, mb0 = samples[int(len(samples) * 0.58)] if samples else (165, 118, 92)
-    tr0, tg0, tb0 = min(238.0, mr0 * 1.08), min(224.0, mg0 * 1.08), min(210.0, mb0 * 1.08)
-    s0 = tr0 + tg0 + tb0
-    rn0, gn0, bn0 = tr0 / s0, tg0 / s0, tb0 / s0
-
-    filled = im_bare.copy()
-    fpx = filled.load()
-    for y in range(work_h):
-        for x in range(work_w):
-            mv = mpx[x, y]
-            r, g, b = px[x, y]
-            if mv == 0:
-                fpx[x, y] = (int(tr0), int(tg0), int(tb0))
-            elif mv < 255:
-                a = mv / 255.0
-                fpx[x, y] = (
-                    int(tr0 * (1 - a) + r * a),
-                    int(tg0 * (1 - a) + g * a),
-                    int(tb0 * (1 - a) + b * a),
-                )
-
-    env_meso = filled.filter(ImageFilter.GaussianBlur(radius=max(8.0, work_w / 110.0)))
-    env_macro = filled.filter(ImageFilter.GaussianBlur(radius=max(24.0, work_w / 34.0)))
-    em_px = env_meso.load()
-    eM_px = env_macro.load()
-
-    out = Image.new("RGB", (work_w, work_h))
-    opx = out.load()
-    for y in range(work_h):
-        for x in range(work_w):
-            mv = mpx[x, y]
-            r, g, b = px[x, y]
-            if mv == 0:
-                opx[x, y] = (r, g, b)
+    rgb = im_bare.convert("RGB")
+    w, h = rgb.size
+    if min(w, h) < 8:
+        raise ValueError("Use a full sheet or a skin patch at least 8 px on each side.")
+    for mask in (skin_mask, reference_mask):
+        if mask is not None and mask.size != rgb.size:
+            raise ValueError("Masks must have the same dimensions as sheet 03.")
+    if skin_mask is None:
+        # Only for the uniform backdrop used by this skill. Use a mask on real photos.
+        bg = Image.new("RGB", (w, h), rgb.getpixel((2, 2)))
+        delta = ImageChops.difference(rgb, bg)
+        dr, dg, db = delta.split()
+        contrast = ImageChops.lighter(dr, ImageChops.lighter(dg, db))
+        skin_mask = contrast.point([min(255, max(0, (i - 6) * 20)) for i in range(256)])
+        print("Preview only: auto foreground cannot protect eyes, lips or pigmentation. Check masks.")
+    skin_mask = skin_mask.convert("L")
+    sample = skin_mask if reference_mask is None else ImageChops.multiply(skin_mask, reference_mask.convert("L"))
+    # Use the subject's mid-distribution of matte patches, without a skin hue,
+    # channel ordering, minimum skin brightness or a fixed fallback complexion.
+    lin = [(x / 255 / 12.92 if x <= 10 else ((x/255 + .055)/1.055)**2.4) for x in range(256)]
+    def luminance(r, g, b):
+        return .2126*r + .7152*g + .0722*b
+    def encode(t):
+        s = 12.92*t if t <= .0031308 else 1.055*t**(1/2.4) - .055
+        return min(255, max(0, round(255*s)))
+    src, sm = rgb.load(), sample.load()
+    roi = sample.getbbox()
+    if not roi:
+        raise ValueError("No overlapping skin samples. Supply a valid skin reference mask.")
+    x0, y0, x1, y1 = roi
+    step = max(1, int(sqrt((x1-x0)*(y1-y0) / 80000)))
+    def collect(stride):
+        rows = []
+        for y in range(y0, y1, stride):
+            for x in range(x0, x1, stride):
+                if sm[x, y] < 128:
+                    continue
+                r, g, b = src[x, y]
+                if min(r, g, b) <= 1 or max(r, g, b) >= 254:
+                    continue
+                c = lin[r], lin[g], lin[b]
+                rows.append((luminance(*c), c))
+        return sorted(rows)
+    rows = collect(step)
+    if len(rows) < 24 and step > 1:
+        rows = collect(1)
+    if len(rows) < 24:
+        raise ValueError("Need 24 unclipped skin pixels. Check exposure and mask, no default skin color used.")
+    ref = median(y for y, c in rows)
+    mid = rows[len(rows)//4:3*len(rows)//4]
+    tint = tuple(median(c[k]/y for y, c in mid) for k in range(3))
+    sat_ref = max(tint) - min(tint)
+    # Softly limit highlights before estimating illumination. Blur weighted
+    # values AND coverage to exclude the backdrop and protected features.
+    # Square-root coding gives dark tones more precision in the 8-bit blur.
+    mask = skin_mask.load()
+    mass = Image.new("L", rgb.size)
+    m = mass.load()
+    for y in range(h):
+        for x in range(w):
+            if mask[x, y]:
+                r, g, b = src[x, y]
+                level = luminance(lin[r], lin[g], lin[b])
+                m[x, y] = round(255 * sqrt(min(1., level/(ref*2.5))))
+    weighted = ImageChops.multiply(mass, skin_mask)
+    def envelope(radius):
+        blur = ImageFilter.GaussianBlur(radius)
+        return weighted.filter(blur), skin_mask.filter(blur)
+    near, wn = envelope(max(2, min(w/5, h)*.035))
+    far, wf = envelope(max(4, min(w/5, h)*.115))
+    n, f, a, b = near.load(), far.load(), wn.load(), wf.load()
+    out = rgb.copy()
+    dst = out.load()
+    for y in range(h):
+        for x in range(w):
+            if mask[x, y] == 0 or min(a[x, y], b[x, y]) < 12:
                 continue
-            fg_a = mv / 255.0
-            s_val = float(max(3.0, r + g + b))
-            em_r, em_g, em_b = em_px[x, y]
-            eM_r, eM_g, eM_b = eM_px[x, y]
-            s_meso = float(max(12.0, em_r + em_g + em_b))
-            s_macro = float(max(12.0, eM_r + eM_g + eM_b))
-            s_env = 0.58 * s_meso + 0.42 * s_macro
-
-            rn, gn, bn = r / s_val, g / s_val, b / s_val
-            crn, cgn, cbn = em_r / s_meso, em_g / s_meso, em_b / s_meso
-
-            if s_val > s0 * 0.85:
-                glare1 = max(0.0, (s_val - s_env * 1.01) / (s0 * 0.38))
-                glare2 = max(0.0, (bn - bn0) * 18.0)
-                gw = min(0.94, max(glare1, glare2))
-                if gw > 0.0:
-                    rn = rn * (1.0 - gw) + (0.35 * crn + 0.65 * rn0) * gw
-                    gn = gn * (1.0 - gw) + (0.35 * cgn + 0.65 * gn0) * gw
-                    bn = bn * (1.0 - gw) + (0.35 * cbn + 0.65 * bn0) * gw
-
-            ratio = (s_val + 18.0) / (s_env + 18.0)
-            s_flat = s0 * (1.0 + (ratio - 1.0) * 0.28) if ratio >= 1.0 else s0 * (ratio ** 0.76)
-
-            if s_meso < s0 * 0.66 or (y > int(work_h * 0.68) and s_val < s0 * 0.70):
-                w1 = max(0.0, (s0 * 0.66 - s_meso) / (s0 * 0.44))
-                w2 = max(0.0, (s0 * 0.70 - s_val) / (s0 * 0.42)) * min(
-                    1.0, max(0.0, (y - work_h * 0.68) / (work_h * 0.08))
-                )
-                sh_w = min(0.97, max(w1, w2) ** 1.15)
-                s_flat = s_flat * (1.0 - sh_w) + (s0 * 0.97) * sh_w
-                rn = rn * (1.0 - sh_w) + rn0 * sh_w
-                gn = gn * (1.0 - sh_w) + gn0 * sh_w
-                bn = bn * (1.0 - sh_w) + bn0 * sh_w
-
-            nsum = max(1e-5, rn + gn + bn)
-            ar, ag, ab = s_flat * (rn / nsum), s_flat * (gn / nsum), s_flat * (bn / nsum)
-            opx[x, y] = (
-                int(max(0, min(255, round(r * (1 - fg_a) + ar * fg_a)))),
-                int(max(0, min(255, round(g * (1 - fg_a) + ag * fg_a)))),
-                int(max(0, min(255, round(b * (1 - fg_a) + ab * fg_a)))),
-            )
-    return out
+            c = tuple(lin[q] for q in src[x, y])
+            lum = luminance(*c)
+            if lum < 1e-6:
+                continue
+            env = ref*2.5*(.66*n[x,y]/a[x,y] + .34*f[x,y]/b[x,y])**2
+            # Bright AND locally desaturated relative to diffuse skin. Avoid
+            # interpreting every bright pigment or every dark patch as light.
+            sat = (max(c) - min(c))/lum
+            wash = max(0., min(1., 1 - sat/max(.001, sat_ref)))
+            hot = max(0., min(1., (lum/max(env, ref) - 1.04)*1.7))
+            glare = wash * hot
+            gain = min(2.35, max(.42, (ref/max(env, .02*ref))**.88))
+            adjusted = lum * gain
+            target = adjusted + glare*(min(ref, adjusted) - adjusted)
+            dst[x, y] = tuple(encode(target*((1-glare)*q/lum + glare*t)) for q,t in zip(c,tint))
+    return Image.composite(out, rgb, skin_mask)
 
 
-def split_sheets_into_5_views(sheet_paths, output_dir, prefix):
+TRIPO_LABELS = [
+    ("01", "0deg_正面"),
+    ("02", "45deg_左前斜_仅参考"),
+    ("03", "90deg_左侧面_鼻尖朝左"),
+    ("04", "90deg_右侧面_鼻尖朝右"),
+    ("05", "180deg_正背面"),
+]
+
+
+def split_sheets_into_5_views(sheet_paths, output_dir, prefix, layout="classic"):
     """
     Split EVERY combined 5-angle turnaround sheet into 5 individual single-angle PNGs
     with 100% shared canvas dimensions (W_view, H_view), shared vertical alignment [Y0..Y1],
@@ -332,7 +343,7 @@ def split_sheets_into_5_views(sheet_paths, output_dir, prefix):
         os.makedirs(sub_dir, exist_ok=True)
 
         for idx, (hx0, hx1, vx0, vx1) in enumerate(head_spans):
-            ang_idx, ang_tag = ANGLE_LABELS[idx]
+            ang_idx, ang_tag = (TRIPO_LABELS if layout == "tripo" else ANGLE_LABELS)[idx]
             view_canv = Image.new("RGB", (W_view, H_view), bg_col)
             cx_head = (hx0 + hx1) // 2
             dst_cx = W_view // 2
@@ -506,7 +517,20 @@ def main():
     parser.add_argument("--split-only", action="store_true", help="Only split existing PNG sheets in --output-dir into 5 single views each")
     parser.add_argument("--reframe-existing", action="store_true", help="Trim/reframe existing combined PNGs in --output-dir to (--width, --height)")
     parser.add_argument("--clean-brain-dir", default="", help="Optional Antigravity brain directory on C: to clean temp images")
+    parser.add_argument("--layout", choices=("classic", "tripo"), default="classic",
+                        help="Five-view order. Tripo uses both profiles in positions 3 and 4.")
+    parser.add_argument("--skin-mask", help="03-sized grayscale. White edits skin, black protects it during synthesis.")
+    parser.add_argument("--skin-reference-mask", help="03-sized matte skin samples for synthesis, e.g. both cheeks.")
+    parser.add_argument("--natural-skin", action="store_true", help="Skip synthetic relief and sharpening on all passes.")
     args = parser.parse_args()
+    if args.synthesize_albedo and (not args.s3 or args.s5):
+        parser.error("--synthesize-albedo requires --s3 and no --s5")
+    if (args.skin_mask or args.skin_reference_mask) and not args.synthesize_albedo:
+        parser.error("Skin masks require --synthesize-albedo")
+    if args.s3 and args.s5:
+        with Image.open(args.s3) as base, Image.open(args.s5) as diffuse:
+            if base.size != diffuse.size:
+                parser.error("Sheets 03 and 05 differ in size. Register them before mastering.")
 
     os.makedirs(args.output_dir, exist_ok=True)
 
@@ -523,7 +547,7 @@ def main():
                 if f.lower().endswith(".png") and os.path.isfile(os.path.join(args.output_dir, f))
             ]
         )
-        split_sheets_into_5_views(existing, args.output_dir, args.prefix)
+        split_sheets_into_5_views(existing, args.output_dir, args.prefix, args.layout)
         clean_c_brain_temp(args.clean_brain_dir)
         return
 
@@ -568,8 +592,14 @@ def main():
                     gy0, gy1 = min(gy0, y), max(gy1, y)
 
     if not args.s5 and args.synthesize_albedo and s3_im_ref is not None:
-        alb_im = retinex_delight_albedo(s3_im_ref.resize((RW * 2, RH * 2), Image.Resampling.LANCZOS)).resize(
-            (RW, RH), Image.Resampling.LANCZOS
+        print("Approximate 05 preview only. Inspect anchors, clipped highlights and shadows.")
+        def read_mask(path):
+            if path is None:
+                return None
+            with Image.open(path) as mask:
+                return mask.convert("L")
+        alb_im = retinex_delight_albedo(
+            s3_im_ref, read_mask(args.skin_mask), read_mask(args.skin_reference_mask)
         )
         raw_items.append(
             (alb_im, os.path.join(args.output_dir, f"05_{args.prefix}_5角度_无阴影纯色Albedo_{size_tag}.png"), True, True)
@@ -585,27 +615,38 @@ def main():
     if box_h % 2 != 0:
         box_h += 1
 
-    lut_cell = [min(255, int(abs(i - 128) * 2.58)) for i in range(256)]
-    c_fine = Image.effect_noise((W8, H8), 26.0).filter(ImageFilter.GaussianBlur(radius=0.86)).point(lut_cell)
-    c_med = (
-        Image.effect_noise((W8 // 2, H8 // 2), 28.0)
-        .filter(ImageFilter.GaussianBlur(radius=0.90))
-        .resize((W8, H8), Image.Resampling.BILINEAR)
-        .point(lut_cell)
-    )
-    cells = Image.blend(c_fine, c_med, 0.42)
-    emboss = ImageChops.subtract(ImageChops.offset(cells, 1, 1), ImageChops.offset(cells, -1, -1), scale=1.0, offset=128)
-    cavity = cells.point([max(0, int((42 - i) * 0.34)) if i < 42 else 0 for i in range(256)])
-    shared_pore_relief = ImageChops.subtract(emboss, cavity)
+    # Never invent surface relief or sharpen color data in 03 and 05.
+    def natural(dst, is_alb):
+        return args.natural_skin or is_alb or os.path.basename(dst).startswith("03_")
 
-    h_noise = Image.effect_noise((W8, H8), 33.0).filter(ImageFilter.GaussianBlur(radius=0.56))
-    shared_hair_relief = ImageChops.subtract(
-        ImageChops.offset(h_noise, 1, 1), ImageChops.offset(h_noise, -1, -1), scale=0.88, offset=128
-    )
+    if any(not natural(path, alb) for _, path, _, alb in raw_items):
+        lut_cell = [min(255, int(abs(i - 128) * 2.58)) for i in range(256)]
+        c_fine = Image.effect_noise((W8, H8), 26.0).filter(ImageFilter.GaussianBlur(radius=0.86)).point(lut_cell)
+        c_med = (
+            Image.effect_noise((W8 // 2, H8 // 2), 28.0)
+            .filter(ImageFilter.GaussianBlur(radius=0.90))
+            .resize((W8, H8), Image.Resampling.BILINEAR)
+            .point(lut_cell)
+        )
+        cells = Image.blend(c_fine, c_med, 0.42)
+        emboss = ImageChops.subtract(ImageChops.offset(cells, 1, 1), ImageChops.offset(cells, -1, -1), scale=1.0, offset=128)
+        cavity = cells.point([max(0, int((42 - i) * 0.34)) if i < 42 else 0 for i in range(256)])
+        shared_pore_relief = ImageChops.subtract(emboss, cavity)
+
+        h_noise = Image.effect_noise((W8, H8), 33.0).filter(ImageFilter.GaussianBlur(radius=0.56))
+        shared_hair_relief = ImageChops.subtract(
+            ImageChops.offset(h_noise, 1, 1), ImageChops.offset(h_noise, -1, -1), scale=0.88, offset=128
+        )
 
     exported_paths = []
     for im_raw, dst_p, is_hl, is_alb in raw_items:
         cropped = crop_or_pad_isotropic(im_raw, cx, cy, box_w, box_h)
+        if natural(dst_p, is_alb):
+            result = cropped.resize((W8, H8), Image.Resampling.LANCZOS)
+            result.save(dst_p, format="PNG", compress_level=2)
+            exported_paths.append(dst_p)
+            print("Exported without added surface detail:", dst_p, result.size)
+            continue
         cw, ch = cropped.size
         cpx = cropped.load()
         m_fg = Image.new("L", (cw, ch), 0)
@@ -663,7 +704,7 @@ def main():
         print("Exported master sheet:", dst_p, final_hi.size)
 
     # Mandatory final step: Split EVERY exported sheet into 5 individual single-angle view PNGs!
-    split_sheets_into_5_views(exported_paths, args.output_dir, args.prefix)
+    split_sheets_into_5_views(exported_paths, args.output_dir, args.prefix, args.layout)
     clean_c_brain_temp(args.clean_brain_dir)
 
 

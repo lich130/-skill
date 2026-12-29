@@ -4,14 +4,23 @@ description: >-
   End-to-end workflow for generating pixel-aligned multi-view 3D character head
   turnaround sheets (5-angle 0/45/90/135/180 or 8-angle), ZBrush high-poly
   renders (Colored/Gray-Clay x With-Hair/Hairless-Eyebrowless-Eyelashless),
-  shadowless unlit pure Albedo maps, 8K full-canvas (8192x2560, 16:5 = 3.2:1)
+  skin-tone-preserving unlit Albedo estimates, 8K full-canvas (8192x2560, 16:5 = 3.2:1)
   edge-shock & micro-pore precision mastering, and splitting EVERY sheet into 5
   individual single-angle view images. Use whenever the user asks to generate
   multi-view head references, ZBrush high-poly sculpt renders, character face
-  Albedo sheets, or multi-angle 3D head modeling turnarounds.
+  Albedo sheets, or multi-angle 3D head modeling turnarounds. 深肤色去光照、无毛发写实与固有色五视图。
 ---
 
 # ZBrush Multi-View Head Turnaround, Albedo & Single-Angle Splitter Skill
+
+## Skin color and surface quality · v1.2
+
+For any request involving hairless skin, deep complexions or Albedo, read [skin reference and QA](./references/skin_albedo_v1.0.md) before generating anything. This section takes priority over generic mastering instructions.
+
+- If the user only wants 03 and 05, produce just those two and their ten views. Preserve the input layout. Select `--layout tripo` for front, left-facing 45°, left-facing 90°, right-facing 90° and back, or keep the classic order below.
+- Check the entire scalp, temples, cheeks, jaw, neck and back for repeated gouges or crescent patterns. If inherited, regenerate 03 from clean same-era photos with a smooth surface and no embossed detail. Discard the flawed texture reference. For an AI-only job regenerate failed results with the image model. Never apply a cleanup filter or use the local synthesis fallback for an AI-only request.
+- If even the new render contains pattern artifacts, generate a smooth color anchor with the 05 prompt, then use that clean anchor plus the original photo to render 03 with soft diffuse light. Recheck identity and alignment. Avoid extra relief on all passes with `--natural-skin`.
+- Compare diffuse cheek patches with highlights and shadow zones separately. No fixed target shade, blanket brightening or color correction by ethnicity. Describe 05 as a multi-view estimate and disclose unverified UV registration and residual shading. Record the actual generator and native resolution.
 
 Follow this 5-phase production pipeline whenever generating multi-view 3D character/celebrity/athlete head turnarounds, ZBrush high-poly renders, and unlit Albedo sheets.
 
@@ -19,12 +28,12 @@ Follow this 5-phase production pipeline whenever generating multi-view 3D charac
 
 1. **Zero `C:` Drive Bloat (Mandatory)**:
    - Never store preview images, reference crops, or output PNGs on `C:` drive. Write all working `_ref` folders, scripts, and deliverables onto the user's project data drive (default `I:\BALL\<角色名>\...`).
-   - At the end of every run, delete all temporary `.jpg`/`.png` files created by `image-generator` and `browser_evidence` under `<appDataDir>\brain\...` (preserving `.user_uploaded` and `.system_generated`).
+   - Keep raw images for review. Limit cleanup to disposable files created by this run. Never clear a shared cache.
 2. **Windows PowerShell 5.1 Syntax**:
    - Never chain shell commands with `&&` or `||`. Write multi-line Python utilities to a temporary `.py` file on `I:` drive (or invoke [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py) directly).
 3. **Anti-Bot & Concurrency Discipline**:
    - Never click, wait out, or bypass CAPTCHA / Cloudflare verification challenges (e.g., `gettyimages`). Use Bing Images fullscreen preview viewer (`www.bing.com/images` via `browser` subagent with `Model: "flash"`), Wikimedia Commons API, and user-provided video frames.
-   - Keep `image-generator` concurrency to **1 sequential call at a time** (max 2 only when capacity is healthy), and **always pass a single lightweight `<250 KB` JPEG input** (or composite reference board) into `generate_image` from `I:` drive (passing `10+ MB` 8K PNGs or multiple heavy files triggers HTTP 503 errors).
+   - Keep `image-generator` concurrency to **1 sequential call at a time** (max 2 only when capacity is healthy), and for services with small upload limits, pass a single lightweight `<250 KB` JPEG input** (or composite reference board) into `generate_image` from `I:` drive (passing `10+ MB` 8K PNGs or multiple heavy files triggers HTTP 503 errors).
 
 ---
 
@@ -55,8 +64,7 @@ Derive the remaining 4 passes sequentially from the verified raw Master Sheet 1 
 1. **Sheet 2 (`02_无颜色_有毛发`)**: Input = `[Sheet 1]`. Convert 100% pixel-aligned into monochrome neutral ZBrush `MatCap Gray` / KeyShot `#8E9196` matte digital sculpting clay (including monochrome clay eyeballs), keeping all sculpted hair, eyebrows, and facial hair relief.
 2. **Sheet 3 (`03_有颜色_无毛发`)**: Input = `[Sheet 1]`. Keep 100% pixel-aligned colored ZBrush skin polypaint while **removing ALL hair—explicitly removing scalp hair, hairline shadow, facial hair, ALL EYEBROWS, AND ALL UPPER/LOWER EYELASHES (`包括眉毛、上下睫毛及睫毛根部眼线阴影全部彻底去除`)**, leaving a seamless bald, eyebrow-less, eyelash-less, clean-shaven bare anatomical head with clean naked upper/lower eyelid rims (`干净裸露的上下睑缘结构`) matching forehead/eyelid skin tone.
 3. **Sheet 4 (`04_无颜色_无毛发`)**: Inputs = `[Sheet 3, Sheet 2]`. Pure monochrome ZBrush gray clay bare-head sculpt (`face_high` pure anatomical skull/face + smooth gray clay eyeball subtools, zero scalp hair, zero eyebrows, **zero upper/lower eyelashes**, clean sculpted naked tarsal eyelid margins, zero hairline boundary).
-4. **Sheet 5 (`05_无阴影纯色Albedo`)**: Input = `[Sheet 3]`. Delighted, unlit, zero-shadow, zero-specular, zero-AO flat diffuse skin BaseColor (`ZBrush Flat Color` / cross-polarized photogrammetry Albedo), strictly bald, eyebrow-less, and **eyelash-less** (no dark lash fringe or lash shadow baked onto the eyelid margins).
-   - *Fallback*: If `gemini-nano-banana-3` returns HTTP 503 on Sheet 5, pass `--synthesize-albedo` to [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py) to generate Sheet 5 deterministically from Sheet 3 via $C^\infty$ Normalized-Convolution Retinex Photogrammetry Delighting.
+4. **Sheet 5 (05 · skin Albedo estimate)**: Use clean 03 as geometry anchor. Remove specular contamination and illumination in separate steps. Protect natural pigmentation, the lip boundary and eyelid volumes. Verify the [skin checklist](./references/skin_albedo_v1.0.md). If generation fails, retry with clean sources. Only use `--synthesize-albedo` for an explicitly accepted approximate preview with appropriate masks.
 
 ---
 
@@ -65,12 +73,12 @@ Derive the remaining 4 passes sequentially from the verified raw Master Sheet 1 
 Run [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py) on the raw `21:9` (or `16:9`) sheets to produce the aligned **`8192x2560` (`16:5 = 3.2:1` optimal 5-head full-canvas ratio; 4K equivalent `4096x1280`, or `8192x2730` `3:1` for very tall hairstyles)** master sheets with zero wasted top/bottom gray space:
 
 - Detects the union foreground bounding box across all passes and crops/pads isotropically (`exact 3.2000:1`, **zero aspect distortion, zero hair/neck clipping**) so the 5 heads fill both horizontal (`~97%`) and vertical (`~93%`) canvas bounds cleanly.
-- Applies **Anti-Aliased Circular Shock-Filter Deconvolution** (compressing blurry `6x` upscaled ear-cartilage, eyelid, nostril, and lip ramps into crisp `2.5 px` 3D sculptural creases without haloing or diagonal rim staircasing).
-- Applies a **Shared-Seed `8192x4096` ZBrush Cellular Micro-Pore & Hair-Follicle 3D Relief Field** across all 4 ZBrush passes (`01..04`) so every `2–4 px` 8K pore aligns pixel-for-pixel between Colored and Gray Clay renders while keeping the `#26282C` background 100% noise-free.
+- On passes 01, 02 and 04 only, unless disabled, applies **Anti-Aliased Circular Shock-Filter Deconvolution** (compressing blurry `6x` upscaled ear-cartilage, eyelid, nostril, and lip ramps into crisp `2.5 px` 3D sculptural creases without haloing or diagonal rim staircasing).
+- Applies a **Shared-Seed `8192x4096` ZBrush Cellular Micro-Pore & Hair-Follicle 3D Relief Field** on passes 01, 02 and 04 unless disabled with `--natural-skin` so every `2–4 px` 8K pore aligns pixel-for-pixel between Colored and Gray Clay renders while keeping the `#26282C` background 100% noise-free.
 
 ---
 
-## Phase 5 (Mandatory Final Step): Split EVERY Sheet into 5 Individual Single-Angle Images & Clean `C:`
+## Phase 5 (Mandatory Final Step): Split EVERY Sheet into 5 Individual Single-Angle Images
 
 **Always execute this final step on EVERY generated turnaround sheet (`每张图都裁切为单独的 5 个视角图片`)**—built directly into [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py):
 
@@ -78,7 +86,7 @@ Run [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py) o
    - Automatically locates the 4 minimum-foreground valley columns between the 5 heads across the union of all sheets.
    - Computes **ONE unified single-view canvas dimension `(W_view, H_view)`** and **shared vertical bounds `[Y_top, Y_bot]`** across all 5 angles and all 5 sheets:
      - Every single-angle image across all 5 views (`01_0deg_正面`, `02_45deg_斜侧45度`, `03_90deg_正侧面`, `04_135deg_侧后45度`, `05_180deg_正背面`) shares the **exact same pixel width & height** and **exact horizontal eye/ear/nose/chin Y-row alignment** for direct import into ZBrush `Draw -> Front-Back / Left-Right` grids or Maya/Blender image planes.
-     - For each angle, all 5 material sheets (`有色有毛发`, `无色有毛发`, `有色无毛发`, `无色无毛发`, `无阴影纯色Albedo`) share the **exact same pixel crop & centering coordinates** (100% pixel-aligned overlay) with adjacent heads masked cleanly to uniform `#26282C` background.
+     - For each angle, all 5 material sheets (`有色有毛发`, `无色有毛发`, `有色无毛发`, `无色无毛发`, `无阴影纯色Albedo`) share the **exact same pixel crop & centering coordinates** (check landmark alignment separately) with adjacent heads masked cleanly to uniform `#26282C` background.
    - Outputs all `5 sheets x 5 views = 25` individual single-angle PNGs into `<output_dir>\单视角裁切_每张5视角\<sheet_subfolder>\`.
 2. **Command Invocation & Verification**:
    ```powershell
@@ -90,10 +98,9 @@ Run [master_and_split_turnaround.py](./scripts/master_and_split_turnaround.py) o
      --s2 "<path_to_sheet2_clay_hair>" `
      --s3 "<path_to_sheet3_colored_bare>" `
      --s4 "<path_to_sheet4_clay_bare>" `
-     --s5 "<path_to_sheet5_albedo_or_omit_with_synthesize_albedo>" `
-     --clean-brain-dir "C:\Users\zhukaixuan\.gemini\antigravity\brain"
+     --s5 "<path_to_sheet5_albedo>" --natural-skin
    ```
 3. **Final Verification Checklist**:
    - Confirm all 5 combined `8192x2560` PNGs AND all `25` split single-angle PNGs (`5` per sheet) exist on `I:` drive with identical per-view dimensions.
    - Confirm `read_file` visual spot-check on 1 combined sheet and 1 split single-angle view.
-   - Confirm temporary `_ref` folders and `C:` drive temp `.jpg`/`.png` files are cleaned, and present clickable `[filename](file:///I:/...)` links to the user.
+   - Preserve input photos and generated originals. Present clickable `[filename](file:///I:/...)` links to the user.
