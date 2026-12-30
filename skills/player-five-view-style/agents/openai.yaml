@@ -1,0 +1,4 @@
+interface:
+  display_name: "人物五视图与风格迁移"
+  short_description: "筛选同期人物参考，生成写实与手绘五视图，检查深肤色固有色并拆图"
+  default_prompt: "请用 $player-five-view-style 区分人物与画法参考，制作一组无毛发手绘五视图，去掉边缘光、投影和高光，保留色素、冷暖与简洁的笔触。"
